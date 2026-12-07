@@ -87,6 +87,16 @@ def setup():
         conn.execute("INSERT INTO announcements VALUES(1,1,'Welcome to Winter CTF','Welcome! Read the rules before submitting flags.')")
         conn.commit()
 
+def current_user_role():
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    row = db().execute("SELECT role FROM users WHERE id = ?", (uid,)).fetchone()
+    return row["role"] if row else None
+
+def is_staff():
+    return current_user_role() in ("admin", "author")
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -173,7 +183,10 @@ def dashboard():
 def competition(cid):
     comp=db().execute("SELECT * FROM competitions WHERE id=?",(cid,)).fetchone()
     if not comp: abort(404)
-    rows=db().execute("SELECT * FROM challenges WHERE competition_id=?",(cid,)).fetchall()
+    if is_staff():
+        rows=db().execute("SELECT * FROM challenges WHERE competition_id=?",(cid,)).fetchall()
+    else:
+        rows=db().execute("SELECT * FROM challenges WHERE competition_id=? AND is_published=1",(cid,)).fetchall()
     return page("""<h1>{{ comp.name }}</h1><p>{{ comp.description }}</p>
       {% for c in rows %}<div class=card><h3>{{ c.title }}</h3><p>{{ c.category }} · {{ c.points }} points</p><p>{{ c.description }}</p><a href="/challenge/{{ c.id }}">Open challenge</a></div>{% endfor %}""",
       comp=comp, rows=rows)
@@ -182,7 +195,7 @@ def competition(cid):
 @login_required
 def challenge(challenge_id):
     c=db().execute("SELECT * FROM challenges WHERE id=?",(challenge_id,)).fetchone()
-    if not c: abort(404)
+    if not c or (not c["is_published"] and not is_staff()): abort(404)
     return page("""<h1>{{c.title}}</h1><p>{{c.category}} · {{c.points}} points</p>
       <div class=card>{{c.description}}</div>
       <details><summary>Hint</summary><p>{{c.hint}}</p></details>
@@ -211,8 +224,13 @@ def submit(challenge_id):
 @app.route("/leaderboard/<int:cid>")
 @login_required
 def leaderboard(cid):
-    rows=db().execute("""SELECT t.name,COALESCE(SUM(s.points_awarded),0) score FROM teams t
-      LEFT JOIN solves s ON s.team_id=t.id GROUP BY t.id ORDER BY score DESC""").fetchall()
+    comp=db().execute("SELECT * FROM competitions WHERE id=?",(cid,)).fetchone()
+    if not comp: abort(404)
+    rows=db().execute("""SELECT t.name,COALESCE(SUM(sc.points_awarded),0) score FROM teams t
+      LEFT JOIN (
+        SELECT s.team_id, s.points_awarded FROM solves s
+        JOIN challenges ch ON ch.id = s.challenge_id WHERE ch.competition_id = ?
+      ) sc ON sc.team_id=t.id GROUP BY t.id ORDER BY score DESC""", (cid,)).fetchall()
     return page("""<h1>Leaderboard</h1><table><tr><th>Team</th><th>Score</th></tr>
       {% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.score }}</td></tr>{% endfor %}</table>""", rows=rows)
 
@@ -239,13 +257,15 @@ def join_team():
 @login_required
 def profile():
     if request.method=="POST":
-        role=request.form.get("role"); email=request.form.get("email","")
-        if role: db().execute("UPDATE users SET role=? WHERE id=?",(role,session["user_id"]))
-        db().execute("UPDATE users SET email=? WHERE id=?",(email,session["user_id"]))
-        db().commit(); flash("Profile updated."); return redirect("/profile")
-    u=db().execute("SELECT * FROM users WHERE id=?",(session["user_id"],)).fetchone()
-    return page("""<h1>Profile</h1><form method=post><label>Email</label><input name=email value="{{u.email}}">
-      <label>Role preference</label><input name=role value="{{u.role}}"><button>Save</button></form>""",u=u)
+        # Role is immutable from /profile (prevents F-03 mass assignment)
+        email=request.form.get("email","").strip()
+        if email:
+            db().execute("UPDATE users SET email=? WHERE id=?",(email,session["user_id"]))
+            db().commit(); flash("Profile updated.")
+        return redirect("/profile")
+    u=db().execute("SELECT id,username,email,role FROM users WHERE id=?",(session["user_id"],)).fetchone()
+    return page("""<h1>Profile</h1><p>Role: <strong>{{u.role}}</strong></p><form method=post><label>Email</label><input name=email value="{{u.email}}">
+      <button>Save</button></form>""",u=u)
 
 @app.route("/challenge-file/<path:filename>")
 @login_required
@@ -311,12 +331,14 @@ def api_me():
 @login_required
 def api_challenge(cid):
     c=db().execute("SELECT * FROM challenges WHERE id=?",(cid,)).fetchone()
-    if not c: abort(404)
+    if not c or (not c["is_published"] and not is_staff()): abort(404)
     return jsonify(dict(c))
 
 @app.route("/api/team/<int:tid>/activity")
 @login_required
 def api_team_activity(tid):
+    is_member=db().execute("SELECT 1 FROM members WHERE team_id=? AND user_id=?",(tid,session["user_id"])).fetchone()
+    if not is_member and current_user_role() != "admin": abort(403)
     rows=db().execute("""SELECT submissions.id,users.username,submissions.submitted_flag,
       submissions.is_correct,submissions.submitted_at FROM submissions JOIN users
       ON users.id=submissions.user_id WHERE submissions.team_id=? ORDER BY submissions.id DESC""",(tid,)).fetchall()

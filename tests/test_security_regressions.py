@@ -59,3 +59,29 @@ def test_unpublished_challenges_and_leaderboard_scoped(client):
     assert "Team Spirit" not in client.get("/competition/1").get_data(as_text=True)
     assert client.get("/leaderboard/999").status_code == 404
     assert client.get("/leaderboard/1").status_code == 200
+
+
+def test_challenge_file_blocks_path_traversal(client):
+    assert client.post("/login", data={"identity": "maya", "password": "MayaPass!2026"}).status_code == 302
+    assert client.get("/challenge-file/evidence_readme.txt").status_code == 200
+    for bad_path in ("../app.py", "../../etc/passwd", "..\\cyberrange.sqlite", "sub/file.txt"):
+        assert client.get(f"/challenge-file/{bad_path}").status_code in (400, 404)
+
+
+def test_api_hides_sensitive_fields_and_upload_restricted(client):
+    import io
+    assert client.post("/login", data={"identity": "maya", "password": "MayaPass!2026"}).status_code == 302
+    ch_json = client.get("/api/challenge/1").get_json()
+    assert "flag_hash" not in ch_json
+    client.post("/submit/1", data={"flag": "flag{cookie_crumbs}"})
+    act_json = client.get("/api/team/1/activity").get_json()
+    assert len(act_json) == 1 and "submitted_flag" not in act_json[0]
+
+    assert client.post("/login", data={"identity": "sara", "password": "SaraPass!2026"}).status_code == 302
+    r_bad = client.post(
+        "/manage/new",
+        data={"title": "Bad", "category": "Misc", "description": "d", "points": "100", "flag": "f", "hint": "h",
+              "file": (io.BytesIO(b"print(1)"), "evil.py")},
+        content_type="multipart/form-data",
+    )
+    assert r_bad.status_code == 400

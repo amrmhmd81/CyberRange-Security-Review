@@ -36,3 +36,26 @@ def test_xss_and_ssti_escaped_in_search_and_challenge(client):
     assert r_html.status_code == 200
     assert "&lt;b&gt;probe&lt;/b&gt;" in body_html
     assert "<b>probe</b>" not in body_html
+
+
+def test_profile_cannot_escalate_role(client):
+    assert client.post("/login", data={"identity": "maya", "password": "MayaPass!2026"}).status_code == 302
+    assert client.get("/manage").status_code == 403
+    client.post("/profile", data={"email": "maya@cyberrange.local", "role": "admin"})
+    assert client.get("/api/me").get_json()["role"] == "player"
+    assert client.get("/manage").status_code == 403
+
+
+def test_api_idor_blocked_for_other_teams(client):
+    assert client.post("/login", data={"identity": "maya", "password": "MayaPass!2026"}).status_code == 302
+    assert client.get("/api/team/2/activity").status_code == 403
+    assert client.get("/api/team/1/activity").status_code == 200
+
+
+def test_unpublished_challenges_and_leaderboard_scoped(client):
+    assert client.post("/login", data={"identity": "maya", "password": "MayaPass!2026"}).status_code == 302
+    assert client.get("/challenge/3").status_code == 404
+    assert client.get("/api/challenge/3").status_code == 404
+    assert "Team Spirit" not in client.get("/competition/1").get_data(as_text=True)
+    assert client.get("/leaderboard/999").status_code == 404
+    assert client.get("/leaderboard/1").status_code == 200

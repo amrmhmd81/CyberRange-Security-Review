@@ -1,12 +1,15 @@
-import os, sqlite3
+import os, sqlite3, uuid
 from functools import wraps
-from flask import Flask, g, request, session, redirect, url_for, flash, jsonify, abort, send_file, render_template_string, current_app
+from flask import Flask, g, request, session, redirect, url_for, flash, jsonify, abort, send_from_directory, render_template_string, current_app
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "cyberrange-dev-secret-change-me")
 app.config["DATABASE"] = os.path.join(app.root_path, "instance", "cyberrange.sqlite")
 app.config["UPLOAD_FOLDER"] = os.path.join(app.root_path, "instance", "uploads")
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+ALLOWED_EXTENSIONS = {".txt", ".pdf", ".zip", ".png", ".jpg", ".jpeg", ".pcap"}
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
 LAYOUT_HEADER = """<!doctype html><html><head><title>CyberRange CTF</title>
@@ -270,9 +273,10 @@ def profile():
 @app.route("/challenge-file/<path:filename>")
 @login_required
 def challenge_file(filename):
-    path=os.path.join(app.config["UPLOAD_FOLDER"],filename)
-    if not os.path.exists(path): abort(404)
-    return send_file(path,as_attachment=True)
+    safe_name = secure_filename(filename)
+    if not safe_name or safe_name != filename or "/" in filename or "\\" in filename or ".." in filename:
+        abort(404)
+    return send_from_directory(app.config["UPLOAD_FOLDER"], safe_name, as_attachment=True)
 
 @app.route("/search")
 @login_required
@@ -300,8 +304,12 @@ def new_challenge():
     if request.method=="POST":
         f=request.files.get("file"); filename=None
         if f and f.filename:
-            filename=f.filename
-            f.save(os.path.join(app.config["UPLOAD_FOLDER"],filename))
+            safe_name = secure_filename(f.filename)
+            ext = os.path.splitext(safe_name)[1].lower()
+            if not safe_name or ext not in ALLOWED_EXTENSIONS:
+                abort(400)
+            filename = f"{uuid.uuid4().hex}_{safe_name}"
+            f.save(os.path.join(app.config["UPLOAD_FOLDER"], filename))
         db().execute("""INSERT INTO challenges(competition_id,title,category,description,points,flag_hash,hint,file_name,is_published)
           VALUES(1,?,?,?,?,?,?,?,1)""",
           (request.form.get("title"),request.form.get("category"),request.form.get("description"),
@@ -330,7 +338,10 @@ def api_me():
 @app.route("/api/challenge/<int:cid>")
 @login_required
 def api_challenge(cid):
-    c=db().execute("SELECT * FROM challenges WHERE id=?",(cid,)).fetchone()
+    c=db().execute(
+        "SELECT id,competition_id,title,category,description,points,hint,file_name,is_published FROM challenges WHERE id=?",
+        (cid,),
+    ).fetchone()
     if not c or (not c["is_published"] and not is_staff()): abort(404)
     return jsonify(dict(c))
 
@@ -339,7 +350,7 @@ def api_challenge(cid):
 def api_team_activity(tid):
     is_member=db().execute("SELECT 1 FROM members WHERE team_id=? AND user_id=?",(tid,session["user_id"])).fetchone()
     if not is_member and current_user_role() != "admin": abort(403)
-    rows=db().execute("""SELECT submissions.id,users.username,submissions.submitted_flag,
+    rows=db().execute("""SELECT submissions.id,users.username,submissions.challenge_id,
       submissions.is_correct,submissions.submitted_at FROM submissions JOIN users
       ON users.id=submissions.user_id WHERE submissions.team_id=? ORDER BY submissions.id DESC""",(tid,)).fetchall()
     return jsonify([dict(r) for r in rows])

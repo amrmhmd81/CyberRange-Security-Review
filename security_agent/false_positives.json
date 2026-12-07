@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "policy": "Only human-approved, narrowly scoped false-positive decisions suppress findings. Unapproved or out-of-scope entries are ignored.",
+  "entries": [
+    {
+      "fp_id": "FP-001",
+      "status": "approved",
+      "rule_id": "B101",
+      "scanner": "bandit",
+      "file_pattern": "tests/*.py",
+      "line_range": null,
+      "code_contains": "assert ",
+      "approved_by": "Amr M. Shehata (Security Lead)",
+      "approved_at": "2026-12-07",
+      "expires_at": "2027-06-07",
+      "justification": "pytest test suites intentionally use Python assert statements for test verification; B101 does not represent a production security risk inside tests/."
+    },
+    {
+      "fp_id": "FP-002",
+      "status": "approved",
+      "rule_id": "B105",
+      "scanner": "bandit",
+      "file_pattern": "tests/*.py",
+      "line_range": null,
+      "code_contains": "Pass!2026",
+      "approved_by": "Amr M. Shehata (Security Lead)",
+      "approved_at": "2026-12-07",
+      "expires_at": "2027-06-07",
+      "justification": "Seeded local demo credentials in pytest fixtures are non-production test data used exclusively against isolated temporary SQLite databases."
+    }
+  ]
+}

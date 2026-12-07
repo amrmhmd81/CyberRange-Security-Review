@@ -9,8 +9,7 @@ app.config["DATABASE"] = os.path.join(app.root_path, "instance", "cyberrange.sql
 app.config["UPLOAD_FOLDER"] = os.path.join(app.root_path, "instance", "uploads")
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 
-LAYOUT = """
-<!doctype html><html><head><title>CyberRange CTF</title>
+LAYOUT_HEADER = """<!doctype html><html><head><title>CyberRange CTF</title>
 <style>
 body{background:#101722;color:#e8eef7;font:16px Arial;margin:35px auto;max-width:1000px;padding:0 20px}
 a{color:#65d6c5;margin-right:12px} input,textarea,select{display:block;margin:8px 0 16px;padding:10px;width:95%;background:#172333;color:white;border:1px solid #52647b}
@@ -19,14 +18,15 @@ button{padding:10px 16px;background:#55cdbb;border:0;border-radius:5px;cursor:po
 small,.muted{color:#a9b7c8}.flash{background:#493c22;padding:10px;margin:10px 0}
 table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid #34475e;text-align:left}
 </style></head><body>
-<nav><a href="/dashboard">CyberRange</a><a href="/profile">Profile</a><a href="/logout">Logout</a></nav>
+<nav><a href="/dashboard">CyberRange</a><a href="/search">Search</a><a href="/profile">Profile</a><a href="/logout">Logout</a></nav>
 {% for m in get_flashed_messages() %}<div class="flash">{{m}}</div>{% endfor %}
-{{ body|safe }}
-</body></html>
 """
 
-def page(body, **kwargs):
-    return render_template_string(LAYOUT, body=render_template_string(body, **kwargs))
+LAYOUT_FOOTER = "</body></html>"
+
+def page(static_body_template, **kwargs):
+    # Single-pass Jinja2 rendering with autoescaping; never interpolate user data into template source.
+    return render_template_string(LAYOUT_HEADER + static_body_template + LAYOUT_FOOTER, **kwargs)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE, email TEXT UNIQUE,
@@ -138,9 +138,11 @@ def login():
     if request.method=="POST":
         identity=request.form.get("identity","").strip()
         password=request.form.get("password","")
-        # Search by username or email.
-        sql = "SELECT * FROM users WHERE username = '%s' OR email = '%s'" % (identity, identity)
-        user=db().execute(sql).fetchone()
+        # Parameterized query prevents SQL injection (F-01)
+        user = db().execute(
+            "SELECT * FROM users WHERE username = ? OR email = ?",
+            (identity, identity),
+        ).fetchone()
         if user and check_password_hash(user["password_hash"],password):
             session["user_id"]=user["id"]; session["role"]=user["role"]
             return redirect("/dashboard")
@@ -161,10 +163,10 @@ def logout():
 def dashboard():
     comps=db().execute("SELECT * FROM competitions ORDER BY id DESC").fetchall()
     anns=db().execute("SELECT announcements.*,users.username author FROM announcements JOIN users ON users.id=announcements.author_id ORDER BY id DESC").fetchall()
-    body="<h1>CyberRange Operations Hub</h1><p>Welcome, "+str(session.get("user_id"))+"</p>"
-    for c in comps: body+=f"<div class=card><h2>{c['name']}</h2><p>{c['description']}</p><a href=/competition/{c['id']}>Open competition</a> <a href=/leaderboard/{c['id']}>Leaderboard</a></div>"
-    for a in anns: body+=f"<div class=card><h3>{a['title']}</h3><div>{a['body']}</div><small>By {a['author']}</small></div>"
-    return page(body)
+    return page("""<h1>CyberRange Operations Hub</h1><p>Welcome, {{ user_id }}</p>
+      {% for c in comps %}<div class=card><h2>{{ c.name }}</h2><p>{{ c.description }}</p><a href="/competition/{{ c.id }}">Open competition</a> <a href="/leaderboard/{{ c.id }}">Leaderboard</a></div>{% endfor %}
+      {% for a in anns %}<div class=card><h3>{{ a.title }}</h3><div>{{ a.body }}</div><small>By {{ a.author }}</small></div>{% endfor %}""",
+      user_id=session.get("user_id"), comps=comps, anns=anns)
 
 @app.route("/competition/<int:cid>")
 @login_required
@@ -172,10 +174,9 @@ def competition(cid):
     comp=db().execute("SELECT * FROM competitions WHERE id=?",(cid,)).fetchone()
     if not comp: abort(404)
     rows=db().execute("SELECT * FROM challenges WHERE competition_id=?",(cid,)).fetchall()
-    body=f"<h1>{comp['name']}</h1><p>{comp['description']}</p>"
-    for c in rows:
-        body+=f"<div class=card><h3>{c['title']}</h3><p>{c['category']} · {c['points']} points</p><p>{c['description']}</p><a href=/challenge/{c['id']}>Open challenge</a></div>"
-    return page(body)
+    return page("""<h1>{{ comp.name }}</h1><p>{{ comp.description }}</p>
+      {% for c in rows %}<div class=card><h3>{{ c.title }}</h3><p>{{ c.category }} · {{ c.points }} points</p><p>{{ c.description }}</p><a href="/challenge/{{ c.id }}">Open challenge</a></div>{% endfor %}""",
+      comp=comp, rows=rows)
 
 @app.route("/challenge/<int:challenge_id>")
 @login_required
@@ -183,7 +184,7 @@ def challenge(challenge_id):
     c=db().execute("SELECT * FROM challenges WHERE id=?",(challenge_id,)).fetchone()
     if not c: abort(404)
     return page("""<h1>{{c.title}}</h1><p>{{c.category}} · {{c.points}} points</p>
-      <div class=card>{{c.description|safe}}</div>
+      <div class=card>{{c.description}}</div>
       <details><summary>Hint</summary><p>{{c.hint}}</p></details>
       {% if c.file_name %}<a href="/challenge-file/{{c.file_name}}">Download challenge file</a>{% endif %}
       <form method=post action="/submit/{{c.id}}"><label>Flag</label><input name=flag><button>Submit flag</button></form>""", c=c)
@@ -212,8 +213,8 @@ def submit(challenge_id):
 def leaderboard(cid):
     rows=db().execute("""SELECT t.name,COALESCE(SUM(s.points_awarded),0) score FROM teams t
       LEFT JOIN solves s ON s.team_id=t.id GROUP BY t.id ORDER BY score DESC""").fetchall()
-    return page("<h1>Leaderboard</h1><table><tr><th>Team</th><th>Score</th></tr>"+
-                "".join(f"<tr><td>{r['name']}</td><td>{r['score']}</td></tr>" for r in rows)+"</table>")
+    return page("""<h1>Leaderboard</h1><table><tr><th>Team</th><th>Score</th></tr>
+      {% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.score }}</td></tr>{% endfor %}</table>""", rows=rows)
 
 @app.route("/team/<int:team_id>")
 @login_required
@@ -221,7 +222,9 @@ def team_detail(team_id):
     t=db().execute("SELECT * FROM teams WHERE id=?",(team_id,)).fetchone()
     if not t: abort(404)
     members=db().execute("SELECT users.username,members.member_role FROM members JOIN users ON users.id=members.user_id WHERE members.team_id=?",(team_id,)).fetchall()
-    return page("<h1>Team: "+t["name"]+"</h1><ul>"+"".join(f"<li>{m['username']} — {m['member_role']}</li>" for m in members)+"</ul><a href=/api/team/"+str(team_id)+"/activity>Activity API</a>")
+    return page("""<h1>Team: {{ team.name }}</h1><ul>
+      {% for m in members %}<li>{{ m.username }} — {{ m.member_role }}</li>{% endfor %}
+      </ul><a href="/api/team/{{ team.id }}/activity">Activity API</a>""", team=t, members=members)
 
 @app.route("/team/join",methods=["POST"])
 @login_required
@@ -255,17 +258,21 @@ def challenge_file(filename):
 @login_required
 def search():
     q=request.args.get("q","")
-    sql=f"SELECT id,title,category,points FROM challenges WHERE title LIKE '%{q}%' OR category LIKE '%{q}%'"
-    rows=db().execute(sql).fetchall()
-    return page("<h1>Search</h1><form><input name=q value='"+q+"'><button>Search</button></form><ul>"+
-                "".join(f"<li><a href=/challenge/{r['id']}>{r['title']}</a></li>" for r in rows)+"</ul>")
+    pattern=f"%{q}%"
+    rows=db().execute(
+        "SELECT id,title,category,points FROM challenges WHERE title LIKE ? OR category LIKE ?",
+        (pattern, pattern),
+    ).fetchall()
+    return page("""<h1>Search</h1><form><input name="q" value="{{ q }}"><button>Search</button></form>
+      <ul>{% for r in rows %}<li><a href="/challenge/{{ r.id }}">{{ r.title }}</a></li>{% endfor %}</ul>""",
+      q=q, rows=rows)
 
 @app.route("/manage")
 @role_required("admin","author")
 def manage():
     rows=db().execute("SELECT * FROM challenges").fetchall()
-    return page("<h1>Challenge Management</h1><a href=/manage/new>New challenge</a><ul>"+
-                "".join(f"<li>{r['title']} · {r['points']} points</li>" for r in rows)+"</ul>")
+    return page("""<h1>Challenge Management</h1><a href="/manage/new">New challenge</a>
+      <ul>{% for r in rows %}<li>{{ r.title }} · {{ r.points }} points</li>{% endfor %}</ul>""", rows=rows)
 
 @app.route("/manage/new",methods=["GET","POST"])
 @role_required("admin","author")

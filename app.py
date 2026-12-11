@@ -651,7 +651,7 @@ def api_team_activity(tid):
     ).fetchall()
     return jsonify([dict(r) for r in rows])
 
-
+# main
 if __name__ == "__main__":
     with app.app_context():
         setup() 

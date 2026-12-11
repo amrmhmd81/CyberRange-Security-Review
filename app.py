@@ -654,6 +654,7 @@ def api_team_activity(tid):
 
 if __name__ == "__main__":
     with app.app_context():
-        setup()
+        setup() 
+        # hallo
     debug_mode = os.environ.get("FLASK_DEBUG", "0") == "1"
     app.run(host="127.0.0.1", port=5000, debug=debug_mode)

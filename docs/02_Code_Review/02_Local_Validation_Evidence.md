@@ -116,4 +116,59 @@ All 10 findings (`F-01` through `F-10`) were remediated in `Work/CyberRange_App/
 cd Work/CyberRange_App
 .venv\Scripts\pytest.exe -v
 ```
-Expected result: **11 passed** (`tests/test_security_regressions.py` + `tests/test_smoke.py`).
+Expected result: **18 passed** (`tests/test_security_regressions.py` + `tests/test_security_agent.py` + `tests/test_smoke.py`).
+
+---
+
+## Visual Browser Evidence (Before vs. After Screenshots)
+
+All 6 pairs of browser screenshots below were captured locally against the unpatched starter application (`Before_Evidence/`) and the remediated application (`After_Evidence/`).
+
+### 1. `F-02` — Jinja2 Server-Side Template Injection (SSTI) & Reflected XSS in `/search`
+- **Before:** `/search?q={{1111*1111}}` evaluates server-side and renders `1234321` in the search input.
+- **After:** Single-pass Jinja2 rendering with autoescaping displays literal `{{1111*1111}}`.
+
+| Before Remediation | After Remediation |
+|---|---|
+| ![F-02 Before SSTI](Before_Evidence/F02_before_ssti_search.png) | ![F-02 After SSTI Escaped](After_Evidence/F02_after_ssti_escaped.png) |
+
+### 2. `F-03` — Privilege Escalation via Role Mass Assignment (`/profile` → `/manage`)
+- **Before:** Submitting `role=admin` via `/profile` escalates player `maya` and grants access to `/manage` (`Challenge Management`).
+- **After:** Role updates are removed from `/profile`; `/manage` enforces server-side role checks and returns `403 Forbidden`.
+
+| Before Remediation | After Remediation |
+|---|---|
+| ![F-03 Before Mass Assignment](Before_Evidence/F03_before_mass_assignment.png) | ![F-03 After Mass Assignment Blocked](After_Evidence/F03_after_mass_assignment_blocked.png) |
+
+### 3. `F-05` — Inter-Team API IDOR & Plaintext `submitted_flag` Exposure (`/api/team/2/activity`)
+- **Before:** Player `maya` (Team 1) reads Team 2 (`omar`)'s submission JSON including `"submitted_flag": "flag{cookie_crumbs}"`.
+- **After:** Cross-team requests to `/api/team/2/activity` are denied with `403 Forbidden` (and `submitted_flag` is omitted from API responses).
+
+| Before Remediation | After Remediation |
+|---|---|
+| ![F-05 Before IDOR](Before_Evidence/F05_before_idor_submissions.png) | ![F-05 After IDOR Blocked](After_Evidence/F05_after_idor_blocked.png) |
+
+### 4. `F-06` — Duplicate Flag Submission & Score Inflation (`/submit/1` → `/leaderboard/1`)
+- **Before:** Submitting the 100-point flag for Challenge 1 twice awards `200` points to Team 1 (`NullPointers`).
+- **After:** `UNIQUE(team_id, challenge_id)` + `INSERT OR IGNORE` caps Team 1 (`NullPointers`) at `100` points on the competition-scoped leaderboard (`Leaderboard — Winter CTF`).
+
+| Before Remediation | After Remediation |
+|---|---|
+| ![F-06 Before Duplicate Solve](Before_Evidence/F06_before_duplicate_solve.png) | ![F-06 After Duplicate Solve Blocked](After_Evidence/F06_after_duplicate_solve_blocked.png) |
+
+### 5. `F-07` — Unpublished Challenge Disclosure (`/challenge/3`)
+- **Before:** Player `maya` directly opens unpublished challenge #3 (`Team Spirit`, `is_published = 0`).
+- **After:** Non-staff requests to unpublished challenges return `404 Not Found`.
+
+| Before Remediation | After Remediation |
+|---|---|
+| ![F-07 Before Unpublished](Before_Evidence/F07_before_unpublished_challenge.png) | ![F-07 After Unpublished Blocked](After_Evidence/F07_after_unpublished_blocked.png) |
+
+### 6. `F-10` — Excessive API Data Exposure (`flag_hash` in `/api/challenge/1`)
+- **Before:** `GET /api/challenge/1` returns `SELECT *`, exposing the challenge's `flag_hash`.
+- **After:** `GET /api/challenge/1` projects only safe public columns and omits `flag_hash`.
+
+| Before Remediation | After Remediation |
+|---|---|
+| ![F-10 Before API Exposure](Before_Evidence/F10_before_api_flag_hash.png) | ![F-10 After API Clean](After_Evidence/F10_after_api_clean.png) |
+
